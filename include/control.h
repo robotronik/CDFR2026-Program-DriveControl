@@ -12,3 +12,6 @@ void setVelocityTarget(target_t target);
 
 void updateWheels();
 void calculateSlip();
+
+// True while the wheels are slipping (e.g. pushing against a wall).
+bool isSlipDetected();

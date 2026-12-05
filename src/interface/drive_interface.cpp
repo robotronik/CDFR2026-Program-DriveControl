@@ -147,6 +147,10 @@ position_t drive_interface::get_offset() {
     return offset;
 }
 
+bool drive_interface::get_slip() {
+    return isSlipDetected();
+}
+
 status_t drive_interface::get_status() {
     status_t status;
     status.is_error1 = false;

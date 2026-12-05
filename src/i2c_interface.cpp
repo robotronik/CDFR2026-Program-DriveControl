@@ -83,6 +83,10 @@ void I2CDataSwitch(uint8_t* data, int size)
                 robotI2cInterface->set_max_torque(current);
             }
             break;
+        case CMD_GET_SLIP:
+            dataRet[0] = robotI2cInterface->get_slip() ? 1 : 0;
+            dataRetSize = sizeof(uint8_t);
+            break;
         case CMD_GET_STATUS:
             {
                 status_t status = robotI2cInterface->get_status();

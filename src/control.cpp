@@ -171,11 +171,35 @@ void updateWheels() {
     wheelC->setGlobalVelocity(vx_cmd, vy_cmd, omega_cmd, global_pos.a);
 }
 
+// A slip is only reported once it persists, so a short acceleration transient
+// does not look like a collision.
+static const uint32_t SLIP_TIMEOUT_MS = 250;
+static bool slip_active = false;
+static uint32_t slip_since_ms = 0;
+static bool slip_detected = false;
+
+bool isSlipDetected() {
+    return slip_detected;
+}
+
 void calculateSlip(){
-    // Calculate slip based on wheel speeds and robot velocity
-    bool slipA = wheelA->isSlipping(global_pos.a, global_vel.x, global_vel.y, global_vel.a);
-    bool slipB = wheelB->isSlipping(global_pos.a, global_vel.x, global_vel.y, global_vel.a);
-    bool slipC = wheelC->isSlipping(global_pos.a, global_vel.x, global_vel.y, global_vel.a);
-    bool isSlipping = slipA || slipB || slipC;
-    (void)isSlipping;
+    // Compare each wheel's speed to what the OTOS body motion implies: a wheel
+    // spinning faster than the robot moves means it lost traction or is pushed
+    // against an obstacle.
+    bool slip = wheelA->isSlipping(global_pos.a, global_vel.x, global_vel.y, global_vel.a) ||
+                wheelB->isSlipping(global_pos.a, global_vel.x, global_vel.y, global_vel.a) ||
+                wheelC->isSlipping(global_pos.a, global_vel.x, global_vel.y, global_vel.a);
+
+    if (!slip) {
+        slip_active = false;
+        slip_detected = false;
+        return;
+    }
+
+    uint32_t now = get_uptime_ms();
+    if (!slip_active) {
+        slip_active = true;
+        slip_since_ms = now;
+    }
+    slip_detected = (now - slip_since_ms) >= SLIP_TIMEOUT_MS;
 }
