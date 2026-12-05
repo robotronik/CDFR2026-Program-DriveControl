@@ -2,6 +2,7 @@
 #include "led.h"
 #include "Motor.h"
 #include "position.h"
+#include "control.h"
 #include "I2C.h"
 #include "odometry/OTOS.h"
 #include "clock.h" // for delay_ms
@@ -56,12 +57,8 @@ packed_position_t drive_interface::get_target() {
     return (packed_global_target);
 }
 
-void drive_interface::set_target(packed_position_t pos) {
-    position_t position;
-    position.x = pos.x;
-    position.y = pos.y;
-    position.a = pos.a;
-    setTarget(position);
+void drive_interface::set_target(target_t drive_target) {
+    setVelocityTarget(drive_target);
 }
 
 void drive_interface::disable() {
@@ -148,6 +145,10 @@ position_t drive_interface::get_offset() {
     position_t offset;
     otos->cachedOffset(offset);
     return offset;
+}
+
+bool drive_interface::get_slip() {
+    return isSlipDetected();
 }
 
 status_t drive_interface::get_status() {

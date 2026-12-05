@@ -1,12 +1,17 @@
 #pragma once
 
-// Readonly
+#include "interface/drive_interface.h"
+
+// Readonly (debug)
 extern double errDistance;
 extern double errHeading;
-extern double angleToTarget;
 
-// Updates the speeds of three wheels based on the current and target positions.
-// The controller computes the distance and orientation error and then determines
-// command speeds using proportional gains.
+// Drive v2: latest velocity target sent by the Raspberry Pi.
+// Called from the I2C receive interrupt.
+void setVelocityTarget(target_t target);
+
 void updateWheels();
 void calculateSlip();
+
+// True while the wheels are slipping (e.g. pushing against a wall).
+bool isSlipDetected();

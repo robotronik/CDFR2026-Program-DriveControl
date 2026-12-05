@@ -9,6 +9,9 @@ public:
     ~Wheel(){};
 
     void update(double linear, double theta, double angular);
+    // Command the wheel from a global velocity and a global heading.
+    // vx, vy in mm/s (global), angular in deg/s, heading in deg.
+    void setGlobalVelocity(double vx, double vy, double angular, double heading);
     void setSpeed(double speed);
     double getSpeed();
     bool isSlipping(double theta, double robotVelX, double robotVelY, double robotAngularVel);

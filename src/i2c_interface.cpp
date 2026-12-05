@@ -45,9 +45,9 @@ void I2CDataSwitch(uint8_t* data, int size)
             break;
         case CMD_SET_TARGET:
             {
-                packed_position_t pos;
-                unpack(dataPtr, &pos, sizeof(packed_position_t));
-                robotI2cInterface->set_target(pos);
+                target_t target;
+                unpack(dataPtr, &target, sizeof(target_t));
+                robotI2cInterface->set_target(target);
             }
             break;
         case CMD_DISABLE:
@@ -82,6 +82,10 @@ void I2CDataSwitch(uint8_t* data, int size)
                 unpack(dataPtr, &current, sizeof(double));
                 robotI2cInterface->set_max_torque(current);
             }
+            break;
+        case CMD_GET_SLIP:
+            dataRet[0] = robotI2cInterface->get_slip() ? 1 : 0;
+            dataRetSize = sizeof(uint8_t);
             break;
         case CMD_GET_STATUS:
             {
