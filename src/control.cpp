@@ -2,137 +2,173 @@
 #include "position.h"
 #include "Wheel.h"
 #include "ctrl_math.h"
+#include "config.h"
+#include "clock.h"
+#include <libopencm3/cm3/cortex.h>
 #include <math.h>
 
 double errDistance;
 double errHeading;
-double angleToTarget;
 
-static double linErrorIntegralX = 0.0;
-static double linErrorIntegralY = 0.0;
-static double angErrorIntegral = 0.0;
+// --- Tunable parameters ---
+static const double KP_THETA = 12.0;  // 1/s   (heading stiffness, = old kP_ang)
 
-// Updates the speeds of three wheels based on the current and target positions.
-// The controller now uses independent X/Y PID control with conditional integral accumulation
-// for improved stability and faster convergence near the target.
-void updateWheels()
-{
+// --- Fixed geometry / safety tolerances ---
+// Speed and acceleration limits come from the Pi in each packet (target.accel),
+// so there are no drive-side speed/accel constants to tune here.
+static const double R_LIN = 20.0;                    // mm   (linear P in the final 2 cm)
+static const double POS_TOL = 5.0;                   // mm   (stop deadband)
+static const double CAPTURE_CREEP = 30.0;            // mm/s (closes small gaps without ramping up)
+static const double THETA_TOL = 1.0;                 // deg  (heading deadband)
+static const double OMEGA_MAX = 300.0;               // deg/s (rotation speed clamp, = old max)
+static const uint32_t PI_TIMEOUT_MS = 80;            // 4 missed 50 Hz packets
+static const double DT = 0.004;                      // 250 Hz control loop
+
+// Latest drive target, written from the I2C receive interrupt.
+static target_t drive_target;
+static volatile uint32_t last_message_ms = 0;
+
+static double vx_cmd = 0.0;
+static double vy_cmd = 0.0;
+static double omega_cmd = 0.0;
+
+// Capture state: the speed at which the Pi handed off, so the board only ever
+// decelerates from it instead of accelerating up to the distance law.
+static bool capture_active = false;
+static double capture_entry_speed = 0.0;
+
+void setVelocityTarget(target_t target) {
+    drive_target = target;
+    last_message_ms = get_uptime_ms();
+    // Keep the reported target in sync for CMD_GET_TARGET.
+    setTarget({target.pos.x, target.pos.y, target.pos.a});
+}
+
+static target_t readVelocityTarget() {
+    // Snapshot the target without tearing against the I2C interrupt.
+    bool masked = cm_is_masked_interrupts();
+    cm_disable_interrupts();
+    target_t snapshot = drive_target;
+    if (!masked)
+        cm_enable_interrupts();
+    return snapshot;
+}
+
+// Drives the three wheels from a global velocity target, following the
+// velocity/arrive profile computed on the Raspberry Pi.
+void updateWheels() {
     if (isDriveEnabled() == false) {
-        linErrorIntegralX = 0.0;
-        linErrorIntegralY = 0.0;
-        angErrorIntegral = 0.0;
+        vx_cmd = 0.0;
+        vy_cmd = 0.0;
+        omega_cmd = 0.0;
+        capture_active = false;
+        capture_entry_speed = 0.0;
         wheelA->setSpeed(0.0);
         wheelB->setSpeed(0.0);
         wheelC->setSpeed(0.0);
         return;
     }
 
-    // PID Gains - Linear Control (independent X/Y)
-    const double kP_lin = 14.0;   // Proportional (mm/s per mm error)
-    const double kI_lin = 30.0;//5.0;    // Integral gain (mm/s per mm*s error)
-    const double kD_lin = 0.7;//0.75;   // Derivative (mm/s per mm/s error)
+    target_t target = readVelocityTarget();
 
-    // PID Gains - Angular Control
-    const double kP_ang = 12.0;    // Gain for angular speed (deg/s per deg error)
-    const double kI_ang = 0.5;    // Integral gain (deg/s per deg*s error)
-    const double kD_ang = 0.6;    // Derivative (deg/s per deg/s error)
+    bool arrive_mode = target.arrive_mode;
+    double vx_target = target.vel.x;
+    double vy_target = target.vel.y;
+    double theta_rate = target.vel.a;
+    double theta_target = target.pos.a;
 
-    // Limits and thresholds
-    const double maxLinSpeed = 2000.0;         // mm/s
-    const double maxAngSpeed = 300.0;          // deg/s
-    const double maxLinIntegralTerm = maxLinSpeed / 10.0;  // 200 mm/s
-    const double maxAngIntegralTerm = maxAngSpeed / 10.0;  // 30 deg/s
-    const double fixedDt = 0.004;              // 250 Hz control loop
-    
-    // Integral accumulation thresholds
-    const double integralStartDistance = 50.0;
-    const double deadzoneDistance = 1.0;       // Position error considered zero for stopping
-
-    // Compute position errors
-    double dx = global_target.x - global_pos.x;  // in mm
-    double dy = global_target.y - global_pos.y;  // in mm
-    errDistance = sqrt(dx * dx + dy * dy);
-
-    // Compute angular error
-    errHeading = mod_angle(global_target.a - global_pos.a);
-
-    // Use raw velocity for derivative term
-    double angSpeed = global_vel.a;
-
-    // Dead zone: stop if very close to target
-    if (errDistance <= deadzoneDistance) {
-        dx = 0.0;
-        dy = 0.0;
-        errDistance = 0.0;
+    // Watchdog: smooth stop if the Raspberry Pi freezes or disconnects.
+    if (get_uptime_ms() - last_message_ms > PI_TIMEOUT_MS) {
+        arrive_mode = false;
+        vx_target = 0.0;
+        vy_target = 0.0;
+        theta_rate = 0.0;
+        theta_target = global_pos.a;
     }
 
-    // Dead zone for heading
-    if (fabs(errHeading) <= 0.4) {
-        errHeading = 0.0;
+    const double a_max = (target.accel > 1.0) ? target.accel : 1.0;
+
+    // Latch the hand-off speed when capture starts: the Pi has already slowed
+    // down, so from here the board may only decelerate.
+    if (arrive_mode == false) {
+        capture_active = false;
+        capture_entry_speed = 0.0;
+    } else if (capture_active == false) {
+        capture_active = true;
+        capture_entry_speed = hypot(vx_cmd, vy_cmd);
     }
 
-    if (errDistance < integralStartDistance) {
-        // Accumulate position error
-        linErrorIntegralX += dx * fixedDt;
-        linErrorIntegralY += dy * fixedDt;
-        
-        // Clamp integral state to prevent excessive accumulation
-        if (kI_lin > 0.0) {
-            double maxIntegralState = maxLinIntegralTerm / kI_lin;
-            linErrorIntegralX = fmin(fmax(linErrorIntegralX, -maxIntegralState), maxIntegralState);
-            linErrorIntegralY = fmin(fmax(linErrorIntegralY, -maxIntegralState), maxIntegralState);
-        }
+    // Raw global velocity target: cruise or terminal capture.
+    double desired_vx, desired_vy;
+    if (arrive_mode == false) {
+        desired_vx = vx_target;
+        desired_vy = vy_target;
     } else {
-        linErrorIntegralX = 0.0;
-        linErrorIntegralY = 0.0;
-    }
+        // Hybrid squid-to-point (sqrt-P -> linear-P), decelerating from the
+        // hand-off speed at the Pi-provided acceleration limit.
+        double ex = target.pos.x - global_pos.x;
+        double ey = target.pos.y - global_pos.y;
+        double dist = hypot(ex, ey);
+        errDistance = dist;
 
-    // Accumulate angular error (only when not at target heading)
-    if (fabs(errHeading) > 0.4) {
-        angErrorIntegral += errHeading * fixedDt;
-        if (kI_ang > 0.0) {
-            double maxAngIntegralState = maxAngIntegralTerm / kI_ang;
-            angErrorIntegral = fmin(fmax(angErrorIntegral, -maxAngIntegralState), maxAngIntegralState);
+        if (dist < POS_TOL) {
+            desired_vx = 0.0;
+            desired_vy = 0.0;
+        } else {
+            double kp_sqrt = sqrt(2.0 * a_max);
+            double speed = (dist > R_LIN) ? kp_sqrt * sqrt(dist)
+                                          : (kp_sqrt / sqrt(R_LIN)) * dist;
+            const double creep = (capture_entry_speed > CAPTURE_CREEP) ? capture_entry_speed : CAPTURE_CREEP;
+            if (speed > creep)
+                speed = creep;
+            desired_vx = ex / dist * speed;
+            desired_vy = ey / dist * speed;
         }
-    } else {
-        angErrorIntegral = 0.0;  // Reset when at target heading
     }
 
-    // Compute integral term outputs
-    double linIntegralTermX = kI_lin * linErrorIntegralX;
-    double linIntegralTermY = kI_lin * linErrorIntegralY;
+    // 2D vector acceleration slew limiter. The Pi owns the ramp; this is only a
+    // safety clamp kept slightly above the Pi's accel so it never throttles the
+    // commanded profile, while still catching replans, glitches and the capture
+    // transition.
+    double dvx = desired_vx - vx_cmd;
+    double dvy = desired_vy - vy_cmd;
+    double dv_mag = hypot(dvx, dvy);
+    const double max_dv = 1.5 * a_max * DT;
+    if (dv_mag > max_dv && dv_mag > 1e-6) {
+        double scale = max_dv / dv_mag;
+        dvx *= scale;
+        dvy *= scale;
+    }
+    vx_cmd += dvx;
+    vy_cmd += dvy;
 
-    // Final clamp on integral output
-    linIntegralTermX = fmin(fmax(linIntegralTermX, -maxLinIntegralTerm), maxLinIntegralTerm);
-    linIntegralTermY = fmin(fmax(linIntegralTermY, -maxLinIntegralTerm), maxLinIntegralTerm);
+    // Single-P heading controller with an angular velocity feed-forward.
+    double theta_err = mod_angle(theta_target - global_pos.a);
+    errHeading = theta_err;
+    double omega_target = theta_rate;
+    if (fabs(theta_err) >= THETA_TOL)
+        omega_target += KP_THETA * theta_err;
+    if (omega_target > OMEGA_MAX)
+        omega_target = OMEGA_MAX;
+    else if (omega_target < -OMEGA_MAX)
+        omega_target = -OMEGA_MAX;
 
-    double angIntegralTerm = kI_ang * angErrorIntegral;
-    angIntegralTerm = fmin(fmax(angIntegralTerm, -maxAngIntegralTerm), maxAngIntegralTerm);
+    // Angular acceleration ramp using the Pi-provided limit (deg/s²). Fall back
+    // to the linear budget (α = a / d) if the field is missing.
+    const double alpha_max = (target.angular_accel > 0)
+        ? static_cast<double>(target.angular_accel)
+        : (a_max / DISTANCE_WHEEL) * (180.0 / PI);
+    const double max_domega = alpha_max * DT;                    // deg/s per tick
+    double domega = omega_target - omega_cmd;
+    if (domega > max_domega)
+        domega = max_domega;
+    else if (domega < -max_domega)
+        domega = -max_domega;
+    omega_cmd += domega;
 
-    // ---- INDEPENDENT X/Y CONTROL ----
-    // Compute P, I, D terms separately for each axis
-    // This preserves the error vector direction and prevents asymmetric behavior
-    double commandLinX = kP_lin * dx + linIntegralTermX - global_vel.x * kD_lin;
-    double commandLinY = kP_lin * dy + linIntegralTermY - global_vel.y * kD_lin;
-
-    // Apply speed limits to X/Y components
-    commandLinX = fmin(fmax(commandLinX, -maxLinSpeed), maxLinSpeed);
-    commandLinY = fmin(fmax(commandLinY, -maxLinSpeed), maxLinSpeed);
-
-    // Compute magnitude and direction from X/Y components for wheel commands
-    double commandedLin = sqrt(commandLinX * commandLinX + commandLinY * commandLinY);
-    double commandedAngle = mod_angle(global_pos.a - atan2(commandLinY, commandLinX) * 180.0 / M_PI);
-
-    // Compute angular command
-    double commandAng = kP_ang * errHeading + angIntegralTerm - angSpeed * kD_ang;
-
-    // Apply angular speed limit
-    commandAng = fmin(fmax(commandAng, -maxAngSpeed), maxAngSpeed);
-
-    // Update each wheel with the computed linear and angular speed commands.
-    wheelA->update(commandedLin, commandedAngle, commandAng);
-    wheelB->update(commandedLin, commandedAngle, commandAng);
-    wheelC->update(commandedLin, commandedAngle, commandAng);
+    wheelA->setGlobalVelocity(vx_cmd, vy_cmd, omega_cmd, global_pos.a);
+    wheelB->setGlobalVelocity(vx_cmd, vy_cmd, omega_cmd, global_pos.a);
+    wheelC->setGlobalVelocity(vx_cmd, vy_cmd, omega_cmd, global_pos.a);
 }
 
 void calculateSlip(){
@@ -141,7 +177,5 @@ void calculateSlip(){
     bool slipB = wheelB->isSlipping(global_pos.a, global_vel.x, global_vel.y, global_vel.a);
     bool slipC = wheelC->isSlipping(global_pos.a, global_vel.x, global_vel.y, global_vel.a);
     bool isSlipping = slipA || slipB || slipC;
-    if (isSlipping) {
-        //usartprintf("Slip detected! SlipA: %d, SlipB: %d, SlipC: %d\r\n", slipA, slipB, slipC);
-    }
+    (void)isSlipping;
 }

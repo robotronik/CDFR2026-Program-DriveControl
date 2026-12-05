@@ -22,6 +22,17 @@ typedef struct {
     float x, y, a; // mm and degrees
 } STRUCT_PACK packed_position_t;
 
+// Drive v2 target: global position goal and velocity target. The velocity's
+// angle field is the target heading rate, allowing the heading to be ramped.
+// The accel limits are Pi-chosen so the board carries no tuning constants.
+typedef struct {
+    packed_position_t pos; // Position target (mm, deg)
+    packed_position_t vel; // Velocity target (mm/s, deg/s)
+    uint16_t accel;        // Acceleration / deceleration limit (mm/s²)
+    uint16_t angular_accel;// Angular acceleration limit (deg/s²)
+    uint8_t arrive_mode;   // 0 = cruise, 1 = terminal capture to pos
+} STRUCT_PACK target_t;
+
 typedef struct {
     position_t pos, vel;
 } motion_t;
@@ -39,7 +50,7 @@ typedef struct {
 } STRUCT_PACK packed_motor_t;
 
 // Increment this version number when the I2C protocol changes.
-#define DRIVE_I2C_VERSION 0x02
+#define DRIVE_I2C_VERSION 0x03
 #define DRIVE_I2C_ADRESS 42
 
 #define CMD_GET_VERSION 0x01
@@ -80,7 +91,7 @@ public:
     void set_coordinates(packed_position_t pos);
 
     packed_position_t get_target();
-    void set_target(packed_position_t pos);
+    void set_target(target_t target);
 
     void disable();
     void enable();

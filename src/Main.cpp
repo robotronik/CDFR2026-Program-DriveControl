@@ -180,10 +180,10 @@ void testloop(sequence* seq) {
 	seq->delay([](){
         robotI2cInterface->set_coordinates({0,0,0});
         robotI2cInterface->enable();
-		robotI2cInterface->set_target({0,0,90});
+		robotI2cInterface->set_target({{0, 0, 90}, {0, 0, 0}, 300, 150, 1});
 	},0);
 
 	seq->delay([](){
-		robotI2cInterface->set_target({0,0,0});
+		robotI2cInterface->set_target({{0, 0, 0}, {0, 0, 0}, 300, 150, 1});
 	},2000);
 }

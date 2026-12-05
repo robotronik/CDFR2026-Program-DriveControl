@@ -34,6 +34,15 @@ void Wheel::update(double linear, double theta, double angular) {
     setSpeed(wheelSpeedRPS); // Set the speed of the motor
 }
 
+// Commands the wheel from a global velocity (mm/s), a global heading and an
+// angular velocity (deg/s).
+void Wheel::setGlobalVelocity(double vx, double vy, double angular, double heading) {
+    double rad = (angle + heading) * DEG_TO_RAD;
+    double wheelSpeed = vx * -sin(rad) + vy * cos(rad) + distanceToCenter * angular * DEG_TO_RAD; // mm/s
+    double circumference = PI * diam; // in mm
+    setSpeed(wheelSpeed / circumference); // to rps
+}
+
 // speed is in rps
 void Wheel::setSpeed(double speed) {
     double maxSpeed = 6.8; // in rps  (400 rpm motors)

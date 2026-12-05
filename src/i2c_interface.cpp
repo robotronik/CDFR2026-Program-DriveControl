@@ -45,9 +45,9 @@ void I2CDataSwitch(uint8_t* data, int size)
             break;
         case CMD_SET_TARGET:
             {
-                packed_position_t pos;
-                unpack(dataPtr, &pos, sizeof(packed_position_t));
-                robotI2cInterface->set_target(pos);
+                target_t target;
+                unpack(dataPtr, &target, sizeof(target_t));
+                robotI2cInterface->set_target(target);
             }
             break;
         case CMD_DISABLE:
